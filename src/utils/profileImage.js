@@ -1,9 +1,8 @@
-const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
+const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const path = require('path');
 const db = require('../db');
 
-GlobalFonts.registerFromPath('C:/Windows/Fonts/segoeuib.ttf', 'SegoeB');
-GlobalFonts.registerFromPath('C:/Windows/Fonts/segoeui.ttf', 'Segoe');
+const { font } = require('./canvasFont');
 
 const { getLevelFromXp, xpRequiredForLevel } = require('../utils/xpFormula');
 
@@ -75,14 +74,14 @@ async function generateProfileImage(member, overrides = {}) {
   const displayName = member.nickname || member.user.displayName || member.user.username;
   const nameY = avatarCY + radius + border + nameFontSize + Math.floor(H * 0.03);
 
-  ctx.font = `bold ${nameFontSize}px SegoeB`;
+  ctx.font = font('b', nameFontSize);
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffffff';
   ctx.shadowColor = '#000';
   ctx.shadowBlur = 8;
   ctx.fillText(displayName, avatarCX, nameY, leftW - 10);
 
-  ctx.font = `${tagFontSize}px Segoe`;
+  ctx.font = font('r', tagFontSize);
   ctx.fillStyle = '#aaaaaa';
   ctx.shadowBlur = 4;
   ctx.fillText(`@${member.user.username}`, avatarCX, nameY + tagFontSize * 1.5, leftW - 10);
@@ -112,11 +111,11 @@ async function generateProfileImage(member, overrides = {}) {
   const statsStartY = padY + (cardH - blockH) / 2 + labelSize;
 
   function drawStat(x, y, label, value) {
-    ctx.font = `${labelSize}px Segoe`;
+    ctx.font = font('r', labelSize);
     ctx.fillStyle = '#999999';
     ctx.shadowBlur = 0;
     ctx.fillText(label, x, y);
-    ctx.font = `bold ${valueSize}px SegoeB`;
+    ctx.font = font('b', valueSize);
     ctx.fillStyle = '#ffffff';
     ctx.shadowBlur = 5;
     ctx.fillText(value, x, y + valueSize * 1.15);
@@ -151,7 +150,7 @@ async function generateProfileImage(member, overrides = {}) {
 
   // XP label above bar
   const xpLabelSize = Math.floor(H * 0.048);
-  ctx.font = `${xpLabelSize}px Segoe`;
+  ctx.font = font('r', xpLabelSize);
   ctx.fillStyle = '#aaaaaa';
   ctx.textAlign = 'left';
   ctx.fillText('XP', barX, barY - xpLabelSize * 0.35);

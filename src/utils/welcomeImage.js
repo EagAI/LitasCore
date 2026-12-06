@@ -1,29 +1,7 @@
-const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
+const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const path = require('path');
-const fs = require('fs');
 
-(function registerWelcomeFonts() {
-  const root = process.env.SystemRoot || 'C:/Windows';
-  const tries = [
-    path.join(root, 'Fonts/segoeuib.ttf'),
-    path.join(root, 'Fonts/segoeui.ttf'),
-  ];
-  try {
-    if (fs.existsSync(tries[0])) GlobalFonts.registerFromPath(tries[0], 'SegoeB');
-    if (fs.existsSync(tries[1])) GlobalFonts.registerFromPath(tries[1], 'Segoe');
-  } catch (_) {
-    /* built-in sans */
-  }
-})();
-
-function fontBold(px) {
-  const b = fs.existsSync(path.join(process.env.SystemRoot || 'C:/Windows', 'Fonts/segoeuib.ttf'));
-  return b ? `bold ${px}px SegoeB` : `bold ${px}px system-ui, sans-serif`;
-}
-function fontRegular(px) {
-  const r = fs.existsSync(path.join(process.env.SystemRoot || 'C:/Windows', 'Fonts/segoeui.ttf'));
-  return r ? `${px}px Segoe` : `${px}px system-ui, sans-serif`;
-}
+const { font } = require('./canvasFont');
 
 const BG_PATH = path.join(__dirname, '../assets/welcome.png');
 
@@ -63,7 +41,7 @@ async function generateWelcomeImage(member) {
 
   const nameY = cy + radius + borderWidth + Math.floor(H * 0.09);
   const nameFontSize = Math.floor(Math.min(W, H) * 0.085);
-  ctx.font = fontBold(nameFontSize);
+  ctx.font = font('b', nameFontSize);
   ctx.textAlign = 'center';
   ctx.fillStyle = '#e03030';
   ctx.shadowColor = '#000000';
@@ -81,7 +59,7 @@ async function generateWelcomeImage(member) {
   }
 
   const greetFontSize = Math.floor(nameFontSize * 0.72);
-  ctx.font = fontRegular(greetFontSize);
+  ctx.font = font('r', greetFontSize);
   ctx.fillStyle = '#ffffff';
   ctx.shadowColor = '#000000';
   ctx.shadowBlur = 6;

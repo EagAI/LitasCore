@@ -1,6 +1,4 @@
-const path = require('path');
-const fs = require('fs');
-const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
+const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const {
   countInvitesByInviter,
   getInviteStats,
@@ -13,28 +11,7 @@ const {
   truncateLeaderboardName,
 } = require('./leaderboardName');
 
-(() => {
-  const root = process.env.SystemRoot || 'C:/Windows';
-  const tries = [
-    path.join(root, 'Fonts/segoeuib.ttf'),
-    path.join(root, 'Fonts/segoeui.ttf'),
-  ];
-  try {
-    if (fs.existsSync(tries[0])) GlobalFonts.registerFromPath(tries[0], 'SegoeB');
-    if (fs.existsSync(tries[1])) GlobalFonts.registerFromPath(tries[1], 'Segoe');
-  } catch (_) {
-    /* VPS be Segoe — naudos built-in sans */
-  }
-})();
-
-/** @param {'b'|'r'} weight */
-function font(weight, px) {
-  const b = fs.existsSync(path.join(process.env.SystemRoot || 'C:/Windows', 'Fonts/segoeuib.ttf'));
-  const r = fs.existsSync(path.join(process.env.SystemRoot || 'C:/Windows', 'Fonts/segoeui.ttf'));
-  if (weight === 'b' && b) return `bold ${px}px SegoeB`;
-  if (weight === 'r' && r) return `${px}px Segoe`;
-  return weight === 'b' ? `bold ${px}px system-ui, sans-serif` : `${px}px system-ui, sans-serif`;
-}
+const { font } = require('./canvasFont');
 
 function drawRoundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();

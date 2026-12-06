@@ -1,9 +1,8 @@
-const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
+const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const path = require('path');
 const db = require('../db');
 
-GlobalFonts.registerFromPath('C:/Windows/Fonts/segoeuib.ttf', 'SegoeB');
-GlobalFonts.registerFromPath('C:/Windows/Fonts/segoeui.ttf', 'Segoe');
+const { font } = require('./canvasFont');
 
 const { getLevelFromXp, xpRequiredForLevel } = require('../utils/xpFormula');
 
@@ -104,7 +103,7 @@ async function generateLygisImage(member) {
   ctx.shadowColor = '#000000';
 
   // Name
-  ctx.font      = `bold ${nameSize}px SegoeB`;
+  ctx.font      = font('b', nameSize);
   ctx.fillStyle = '#ffffff';
   ctx.shadowBlur = 10;
   ctx.textAlign = 'left';
@@ -112,7 +111,7 @@ async function generateLygisImage(member) {
   ctx.fillText(displayName, contentX, nameY, contentW);
 
   // @tag
-  ctx.font      = `${tagSize}px Segoe`;
+  ctx.font      = font('r', tagSize);
   ctx.fillStyle = '#aaaaaa';
   ctx.shadowBlur = 4;
   ctx.fillText(`@${member.user.username}`, contentX, nameY + tagSize * 1.4, contentW);
@@ -122,11 +121,11 @@ async function generateLygisImage(member) {
   const colGap    = contentW / 3;
 
   function drawStat(x, label, value) {
-    ctx.font      = `${statLabel}px Segoe`;
+    ctx.font      = font('r', statLabel);
     ctx.fillStyle = '#999999';
     ctx.shadowBlur = 0;
     ctx.fillText(label, x, statY);
-    ctx.font      = `bold ${statValue}px SegoeB`;
+    ctx.font      = font('b', statValue);
     ctx.fillStyle = '#ffffff';
     ctx.shadowBlur = 4;
     ctx.fillText(value, x, statY + statValue * 1.1);
@@ -162,7 +161,7 @@ async function generateLygisImage(member) {
 
   // XP text above bar
   const xpLabelSize = Math.floor(H * 0.09);
-  ctx.font      = `${xpLabelSize}px Segoe`;
+  ctx.font      = font('r', xpLabelSize);
   ctx.fillStyle = '#aaaaaa';
   ctx.textAlign = 'left';
   ctx.fillText('XP', barX, barY - xpLabelSize * 0.3);
