@@ -262,62 +262,10 @@ async function jailMember(interaction, targetUser, questionCount = 5) {
 
   const guild = interaction.guild;
   const categoryId = config.jailCategoryId || '1548398697577185421';
-  let category = guild.channels.cache.get(categoryId);
-  if (!category) {
-    category = await guild.channels.fetch(categoryId).catch(() => null);
-  }
-
-  const cleanName =
-    targetMember.user.username.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 20) || 'narys';
-
-  const overwrites = [
-    {
-      id: guild.id,
-      deny: [PermissionFlagsBits.ViewChannel],
-    },
-    {
-      id: targetMember.id,
-      allow: [
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.SendMessages,
-        PermissionFlagsBits.ReadMessageHistory,
-      ],
-    },
-    {
-      id: guild.members.me.id,
-      allow: [
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.SendMessages,
-        PermissionFlagsBits.ReadMessageHistory,
-        PermissionFlagsBits.ManageChannels,
-        PermissionFlagsBits.ManageMessages,
-        PermissionFlagsBits.EmbedLinks,
-        PermissionFlagsBits.AttachFiles,
-      ],
-    },
-  ];
-
-  for (const roleId of config.staffRoleIds) {
-    overwrites.push({
-      id: roleId,
-      allow: [
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.SendMessages,
-        PermissionFlagsBits.ReadMessageHistory,
-        PermissionFlagsBits.ManageMessages,
-      ],
-    });
-  }
 
   let jailChannel;
   try {
-    jailChannel = await guild.channels.create({
-      name: `kalejimas-${cleanName}`,
-      type: ChannelType.GuildText,
-      parent: category ? category.id : null,
-      permissionOverwrites: overwrites,
-      topic: `Jail sesija — ${targetMember.user.tag} (${targetMember.id})`,
-    });
+    jailChannel = await createJailChannel(guild, targetMember);
   } catch (err) {
     console.error('[jail] create channel error:', err);
     return interaction.followUp({
@@ -330,7 +278,7 @@ async function jailMember(interaction, targetUser, questionCount = 5) {
     guild,
     targetMember.id,
     jailChannel.id,
-    category?.id || categoryId
+    jailChannel.parentId || categoryId
   );
 
   const pickedQuestions = pickRandomQuestions(questionCount || 5);
@@ -381,6 +329,64 @@ async function jailMember(interaction, targetUser, questionCount = 5) {
   });
 }
 
+async function createJailChannel(guild, targetMember) {
+  const categoryId = config.jailCategoryId || '1548398697577185421';
+  let category = guild.channels.cache.get(categoryId);
+  if (!category) {
+    category = await guild.channels.fetch(categoryId).catch(() => null);
+  }
+
+  const cleanName =
+    targetMember.user.username.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 20) || 'narys';
+
+  const overwrites = [
+    {
+      id: guild.id,
+      deny: [PermissionFlagsBits.ViewChannel],
+    },
+    {
+      id: targetMember.id,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ReadMessageHistory,
+      ],
+    },
+    {
+      id: guild.members.me.id,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ReadMessageHistory,
+        PermissionFlagsBits.ManageChannels,
+        PermissionFlagsBits.ManageMessages,
+        PermissionFlagsBits.EmbedLinks,
+        PermissionFlagsBits.AttachFiles,
+      ],
+    },
+  ];
+
+  for (const roleId of config.staffRoleIds) {
+    overwrites.push({
+      id: roleId,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ReadMessageHistory,
+        PermissionFlagsBits.ManageMessages,
+      ],
+    });
+  }
+
+  return guild.channels.create({
+    name: `kalejimas-${cleanName}`,
+    type: ChannelType.GuildText,
+    parent: category ? category.id : null,
+    permissionOverwrites: overwrites,
+    topic: `Jail sesija — ${targetMember.user.tag} (${targetMember.id})`,
+  });
+}
+
 async function releaseFromJail(session, guild, reason = 'completed', memberMaybe = null) {
   jailUserMessageHistory.delete(session.user_id);
 
@@ -395,8 +401,11 @@ async function releaseFromJail(session, guild, reason = 'completed', memberMaybe
 
   db.prepare('UPDATE jail_sessions SET status = ? WHERE id = ?').run(reason, session.id);
 
-  const jailChannel = guild.channels.cache.get(session.channel_id) ||
-    (await guild.channels.fetch(session.channel_id).catch(() => null));
+  // channel_id tuščias, kai kanalas ištrintas nariui išėjus (fetch('') grąžintų visus kanalus).
+  const jailChannel = session.channel_id
+    ? guild.channels.cache.get(session.channel_id) ||
+      (await guild.channels.fetch(session.channel_id).catch(() => null))
+    : null;
 
   if (jailChannel) {
     if (reason === 'completed') {
@@ -556,24 +565,35 @@ async function handleJailMessage(message) {
   return true;
 }
 
+/**
+ * Narys išėjo būdamas kalėjime: kanalą triname, o sesija (klausimai + progresas) lieka „active“,
+ * kad grįžus tęstų nuo to paties klausimo.
+ */
+async function handleJailMemberLeave(guild, userId) {
+  const active = getActiveJailSession(guild.id, userId);
+  if (!active?.channel_id) return;
+
+  jailUserMessageHistory.delete(userId);
+  db.prepare("UPDATE jail_sessions SET channel_id = '', question_message_id = NULL WHERE id = ?").run(
+    active.id
+  );
+
+  const ch =
+    guild.channels.cache.get(active.channel_id) ||
+    (await guild.channels.fetch(active.channel_id).catch(() => null));
+  if (ch) await ch.delete('Jail — narys išėjo iš serverio, progresas išsaugotas').catch(() => {});
+}
+
 async function handleJailMemberRejoin(member) {
   const active = getActiveJailSession(member.guild.id, member.id);
   if (!active) return;
 
-  const categoryId = config.jailCategoryId || '1548398697577185421';
-  const hiddenChannelIds = await hideGuildChannelsForMember(
-    member.guild,
-    member.id,
-    active.channel_id,
-    categoryId
-  );
+  const guild = member.guild;
+  let jailChannel = active.channel_id
+    ? guild.channels.cache.get(active.channel_id) ||
+      (await guild.channels.fetch(active.channel_id).catch(() => null))
+    : null;
 
-  db.prepare('UPDATE jail_sessions SET hidden_channel_ids = ? WHERE id = ?').run(
-    JSON.stringify(hiddenChannelIds),
-    active.id
-  );
-
-  const jailChannel = member.guild.channels.cache.get(active.channel_id);
   if (jailChannel) {
     await jailChannel.permissionOverwrites
       .edit(member.id, {
@@ -582,6 +602,68 @@ async function handleJailMemberRejoin(member) {
         ReadMessageHistory: true,
       })
       .catch(() => {});
+  } else {
+    jailChannel = await createJailChannel(guild, member).catch(err => {
+      console.error('[jail] rejoin create channel error:', err?.message || err);
+      return null;
+    });
+    if (!jailChannel) return;
+
+    let questions = [];
+    try {
+      questions = JSON.parse(active.questions_data);
+    } catch (_) {
+      questions = [];
+    }
+    const index = Math.min(active.current_question_index, Math.max(questions.length - 1, 0));
+    const mainMsg = questions.length
+      ? await jailChannel
+          .send(
+            withAllowedMentions(
+              {
+                content: `${member} grįžai — tęsi nuo **${index + 1}/${questions.length}** klausimo.`,
+                embeds: [buildJailEmbed(member, index, questions)],
+              },
+              { pingUsers: true }
+            )
+          )
+          .catch(() => null)
+      : null;
+
+    db.prepare('UPDATE jail_sessions SET channel_id = ?, question_message_id = ? WHERE id = ?').run(
+      jailChannel.id,
+      mainMsg ? mainMsg.id : null,
+      active.id
+    );
+  }
+
+  const hiddenChannelIds = await hideGuildChannelsForMember(
+    guild,
+    member.id,
+    jailChannel.id,
+    jailChannel.parentId || config.jailCategoryId
+  );
+
+  db.prepare('UPDATE jail_sessions SET hidden_channel_ids = ? WHERE id = ?').run(
+    JSON.stringify(hiddenChannelIds),
+    active.id
+  );
+}
+
+/** Paleidimo metu: ištrina kanalus tų kalinių, kurie išėjo kol botas buvo išjungtas (ar prieš šį pakeitimą). */
+async function cleanupLeftJailChannels(client) {
+  const rows = db
+    .prepare("SELECT guild_id, user_id FROM jail_sessions WHERE status = 'active' AND channel_id != ''")
+    .all();
+  for (const row of rows) {
+    const guild = client.guilds.cache.get(row.guild_id);
+    if (!guild) continue;
+    // Triname tik kai Discord aiškiai sako „Unknown Member“ — ne esant tinklo klaidai.
+    const gone = await guild.members
+      .fetch(row.user_id)
+      .then(() => false)
+      .catch(err => err?.code === 10007);
+    if (gone) await handleJailMemberLeave(guild, row.user_id);
   }
 }
 
@@ -590,6 +672,8 @@ module.exports = {
   unjailMember,
   handleJailMessage,
   handleJailMemberRejoin,
+  handleJailMemberLeave,
+  cleanupLeftJailChannels,
   getActiveJailSession,
   checkJailSpam,
   isRandomGibberish,

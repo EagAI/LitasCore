@@ -5,6 +5,7 @@ const { clearRoleSnapshot } = require('../services/memberRoleSnapshot');
 const { logGuildMemberEvent } = require('../services/userStats');
 const { processMemberLeave } = require('../services/inviteTracking');
 const { withAllowedMentions } = require('../utils/allowedMentions');
+const { handleJailMemberLeave } = require('../services/jail');
 
 module.exports = {
   name: 'guildMemberRemove',
@@ -13,6 +14,9 @@ module.exports = {
     clearRoleSnapshot(member.guild.id, member.id);
     saveMemberRolesBackup(member);
     logGuildMemberEvent(member.guild.id, member.id, 'leave');
+    await handleJailMemberLeave(member.guild, member.id).catch(e =>
+      console.error('[jail] leave:', e?.message || e)
+    );
     const { maybeMarkLeaverAfterGiveawayLeave } = require('../services/guildLeavers');
     try {
       maybeMarkLeaverAfterGiveawayLeave(member.guild.id, member.id);
