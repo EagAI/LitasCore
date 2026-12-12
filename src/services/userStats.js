@@ -5,6 +5,12 @@ const {
   ActionRowBuilder,
   ButtonStyle,
   StringSelectMenuBuilder,
+  ContainerBuilder,
+  SectionBuilder,
+  TextDisplayBuilder,
+  ThumbnailBuilder,
+  SeparatorBuilder,
+  MessageFlags,
 } = require('discord.js');
 const { getBalance } = require('./economy');
 const { isStaff } = require('../utils/permissions');
@@ -15,7 +21,6 @@ const {
   countInvitesByInviter,
   getTrackingSince,
 } = require('./inviteTracking');
-const { withAllowedMentions } = require('../utils/allowedMentions');
 const { resolveUserLabelMap, userLabel } = require('../utils/userDisplay');
 const { countTimeouts, getTimeouts } = require('./timeoutHistory');
 const { vilniusDateString, shiftDay, userPeriodTotals } = require('./xpDaily');
@@ -655,6 +660,74 @@ function viewSelectRow(guildId, targetUserId, currentView) {
   return new ActionRowBuilder().addComponents(menu);
 }
 
+const V2_TEXT_LIMIT = 4000; // Discord: visų Text Display simbolių suma žinutėje
+const V2_MAX_BODY_BLOCKS = 12;
+
+/**
+ * Paverčia paruoštą embed'ą Components V2 žinute: antraštė (+ Paskyra) su avataru,
+ * skilčių meniu, turinys blokais su skirtukais, « » mygtukai ir pilkas parašas apačioje.
+ */
+function toUserstatsV2Payload(embed, selectRow, pagingRow) {
+  const d = embed.data;
+  const title = `## ${d.title || 'Statistika'}`;
+  let desc = d.description || '_Tuščia._';
+
+  // Apžvalgoje „Paskyra“ + ID rodomi šalia avataro.
+  let head = '';
+  if (desc.startsWith('**Paskyra**')) {
+    const open = desc.indexOf('```');
+    const close = open >= 0 ? desc.indexOf('```', open + 3) : -1;
+    if (close > 0) {
+      head = desc.slice(0, close + 3);
+      desc = desc.slice(close + 3).replace(/^\n+/, '');
+    }
+  }
+
+  const ts = d.timestamp ? ` · <t:${Math.floor(Date.parse(d.timestamp) / 1000)}:f>` : '';
+  const footer = `-# ${d.footer?.text || ''}${ts}`;
+
+  const headText = head ? `${title}\n${head}` : title;
+  const budget = V2_TEXT_LIMIT - headText.length - footer.length - 20;
+  if (desc.length > budget) desc = `${desc.slice(0, Math.max(0, budget - 2))}\n…`;
+
+  // Blokai, prasidedantys paryškinta antrašte po tuščios eilutės, atskiriami skirtuku.
+  let blocks = desc.split(/\n\n(?=\*\*)/).map(b => b.trim()).filter(Boolean);
+  if (blocks.length > V2_MAX_BODY_BLOCKS) {
+    blocks = [...blocks.slice(0, V2_MAX_BODY_BLOCKS - 1), blocks.slice(V2_MAX_BODY_BLOCKS - 1).join('\n\n')];
+  }
+  if (!blocks.length) blocks = ['_Tuščia._'];
+
+  const container = new ContainerBuilder();
+  const headDisplay = new TextDisplayBuilder().setContent(headText);
+  if (d.thumbnail?.url) {
+    container.addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(headDisplay)
+        .setThumbnailAccessory(new ThumbnailBuilder().setURL(d.thumbnail.url))
+    );
+  } else {
+    container.addTextDisplayComponents(headDisplay);
+  }
+
+  container.addActionRowComponents(selectRow);
+  for (const block of blocks) {
+    container
+      .addSeparatorComponents(new SeparatorBuilder())
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(block));
+  }
+  container
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addActionRowComponents(pagingRow)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(footer));
+
+  return {
+    components: [container],
+    flags: MessageFlags.IsComponentsV2,
+    // V2 tekste paminėjimai (rolės, nariai) pinguotų — statistika niekam nepinguoja.
+    allowedMentions: { parse: [] },
+  };
+}
+
 /**
  * Reply payload (/admin userstats atsako viešai kanale).
  */
@@ -685,13 +758,11 @@ async function buildInitialUserstatsReply(user, guild, memberMaybe, view = 'over
   const p = Math.max(0, Math.min(pageZeroBased, pageCount - 1));
   const displayEmbed = isPagedView(safeView) ? embeds[0] : embeds[p];
 
-  return withAllowedMentions({
-    embeds: [displayEmbed],
-    components: [
-      viewSelectRow(guild.id, user.id, safeView),
-      pagingRowButtons(guild.id, user.id, safeView, p, pageCount),
-    ],
-  });
+  return toUserstatsV2Payload(
+    displayEmbed,
+    viewSelectRow(guild.id, user.id, safeView),
+    pagingRowButtons(guild.id, user.id, safeView, p, pageCount)
+  );
 }
 
 async function updateUserstatsMessage(interaction, targetUserId, view, pageRaw) {
@@ -714,16 +785,15 @@ async function updateUserstatsMessage(interaction, targetUserId, view, pageRaw) 
 
   if (!allEmbeds.length) {
     try {
-      await interaction.update(
-        withAllowedMentions({
-          embeds: [
-            new EmbedBuilder()
-              .setColor(0xe74c3c)
-              .setDescription('Nepavyko užkrauti statistikos.'),
-          ],
-          components: [],
-        })
-      );
+      // Jau V2 žinutės atgal į embed paversti negalima.
+      await interaction.update({
+        components: [
+          new ContainerBuilder().addTextDisplayComponents(
+            new TextDisplayBuilder().setContent('Nepavyko užkrauti statistikos.')
+          ),
+        ],
+        flags: MessageFlags.IsComponentsV2,
+      });
     } catch (_) {
       /* */
     }
@@ -731,15 +801,15 @@ async function updateUserstatsMessage(interaction, targetUserId, view, pageRaw) 
   }
 
   const safePage = Math.max(0, Math.min(p, pageCount - 1));
-  await interaction.update(
-    withAllowedMentions({
-      embeds: [allEmbeds[isPagedView(safeView) ? 0 : safePage]],
-      components: [
-        viewSelectRow(interaction.guildId, targetUserId, safeView),
-        pagingRowButtons(interaction.guildId, targetUserId, safeView, safePage, pageCount),
-      ],
-    })
-  );
+  await interaction.update({
+    // embeds: [] — senos (embed) userstats žinutės paspaudus persijungia į naują išvaizdą.
+    embeds: [],
+    ...toUserstatsV2Payload(
+      allEmbeds[isPagedView(safeView) ? 0 : safePage],
+      viewSelectRow(interaction.guildId, targetUserId, safeView),
+      pagingRowButtons(interaction.guildId, targetUserId, safeView, safePage, pageCount)
+    ),
+  });
 }
 
 async function handleUserstatsPageButton(interaction) {
@@ -831,6 +901,9 @@ async function handleUserstatsViewSelect(interaction) {
 
 module.exports = {
   logGuildMemberEvent,
+  fetchEvents,
+  analyzeSessions,
+  fmtDurMs,
   buildInitialUserstatsReply,
   handleUserstatsPageButton,
   handleUserstatsViewSelect,
