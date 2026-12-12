@@ -239,7 +239,7 @@ function buildJailCard({ member, session, questions, index, lastLine, pingUserId
           new TextDisplayBuilder().setContent(
             [
               `### 🚨 Kalinys · <@${member.id}>`,
-              `-# Sėdi nuo <t:${since}:R> · pasodino <@${session.jailed_by}>`,
+              `-# Sėdi nuo <t:${since}:R>`,
               `Klausimas **${index + 1} / ${total}**`,
               `-# Teisingai ${index} · klaidų ${session.wrong_count || 0} · iš eilės 🔥 ${session.streak || 0}`,
             ].join('\n')
