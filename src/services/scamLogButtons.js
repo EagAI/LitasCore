@@ -1,4 +1,4 @@
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ComponentType } = require('discord.js');
 const { isStaff } = require('../utils/permissions');
 
 const PREFIX = 'scam:';
@@ -9,7 +9,7 @@ function parseScamLogId(customId) {
   const action = parts[1];
   const guildId = parts[2];
   const userId = parts[3];
-  if (action !== 'ban' && action !== 'untimeout') return null;
+  if (action !== 'ban' && action !== 'untimeout' && action !== 'unban') return null;
   return { action, guildId, userId };
 }
 
@@ -56,7 +56,15 @@ async function handleScamLogButton(interaction) {
     }
   }
 
-  const statusLabel = action === 'ban' ? 'Užbaninta' : 'Timeout nuimtas';
+  if (action === 'unban') {
+    try {
+      await interaction.guild.bans.remove(userId, `Unban (antiscam klaida): ${interaction.user.tag}`);
+    } catch (e) {
+      return interaction.reply({ content: `Nepavyko atbaninti: ${e?.message || e}`, ephemeral: true });
+    }
+  }
+
+  const statusLabel = { ban: 'Užbaninta', untimeout: 'Timeout nuimtas', unban: 'Atbaninta' }[action];
   const doneRow = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId('scam:done:0')
@@ -65,14 +73,47 @@ async function handleScamLogButton(interaction) {
       .setDisabled(true)
   );
 
+  // V2 pranešime mygtukai yra bloko viduje — keičiam tik jų eilutę, likusį turinį paliekam.
+  const isV2 = interaction.message.flags?.has(MessageFlags.IsComponentsV2);
+  const components = isV2
+    ? replaceScamButtonRow(interaction.message.components.map(c => c.toJSON()), doneRow.toJSON())
+    : [doneRow];
+
   try {
-    await interaction.update({ components: [doneRow] });
+    await interaction.update({ components });
   } catch {
-    await interaction.message.edit({ components: [doneRow] }).catch(() => {});
+    await interaction.message.edit({ components }).catch(() => {});
   }
 }
 
-function buildScamLogRow(guildId, userId) {
+function isScamButtonRow(c) {
+  return (
+    c.type === ComponentType.ActionRow &&
+    c.components?.some(b => typeof b.custom_id === 'string' && b.custom_id.startsWith(PREFIX))
+  );
+}
+
+/** Rekursiškai pakeičia eilutę su scam: mygtukais (bet kuriame konteineryje) į doneRow. */
+function replaceScamButtonRow(components, doneRowJson) {
+  return components.map(c => {
+    if (isScamButtonRow(c)) return doneRowJson;
+    if (c.type === ComponentType.Container && Array.isArray(c.components)) {
+      return { ...c, components: replaceScamButtonRow(c.components, doneRowJson) };
+    }
+    return c;
+  });
+}
+
+function buildScamLogRow(guildId, userId, { banned = false } = {}) {
+  if (banned) {
+    return new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`${PREFIX}unban:${guildId}:${userId}`)
+        .setLabel('Unban')
+        .setStyle(ButtonStyle.Success)
+        .setEmoji('🔓')
+    );
+  }
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`${PREFIX}ban:${guildId}:${userId}`)
@@ -87,4 +128,4 @@ function buildScamLogRow(guildId, userId) {
   );
 }
 
-module.exports = { handleScamLogButton, buildScamLogRow, parseScamLogId };
+module.exports = { handleScamLogButton, buildScamLogRow, parseScamLogId, replaceScamButtonRow };

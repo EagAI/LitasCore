@@ -14,6 +14,8 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'guild_leavers', 'reason', 'TEXT');
   addColumnIfMissing(db, 'tickets', 'description', 'TEXT');
   addColumnIfMissing(db, 'jail_sessions', 'question_message_id', 'TEXT');
+  addColumnIfMissing(db, 'jail_sessions', 'wrong_count', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'jail_sessions', 'streak', 'INTEGER NOT NULL DEFAULT 0');
 }
 
 function setupSchema(db) {
@@ -251,6 +253,16 @@ function setupSchema(db) {
       ON timeout_history (guild_id, user_id, at_ms DESC);
     CREATE INDEX IF NOT EXISTS idx_timeout_history_guild_at
       ON timeout_history (guild_id, at_ms);
+
+    CREATE TABLE IF NOT EXISTS member_last_message (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      content TEXT NOT NULL DEFAULT '',
+      attachments INTEGER NOT NULL DEFAULT 0,
+      at_ms INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, user_id)
+    );
 
     CREATE TABLE IF NOT EXISTS mod_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -6,6 +6,7 @@ const { handleIdeasChannel } = require('../services/ideas');
 const { handleNegativeLevelMedia } = require('../services/negativeLevelMedia');
 const { handleJailMessage } = require('../services/jail');
 const { handleMediaChannel } = require('../services/mediaChannel');
+const { recordLastMessage } = require('../services/lastMessage');
 const config = require('../config');
 
 module.exports = {
@@ -13,6 +14,9 @@ module.exports = {
   async execute(message) {
     if (message.author.bot) return;
     if (!message.guild) return;
+
+    // Ankstesnė nario žinutė (prieš šią) — rodoma antiscam pranešime.
+    const previousMessage = recordLastMessage(message);
 
     if (await handleJailMessage(message)) return;
     if (await handleMediaChannel(message)) return;
@@ -31,7 +35,7 @@ module.exports = {
     await handleAntiInviteLink(message);
 
     if (message.attachments.size > 0) {
-      await handleAntiScam(message);
+      await handleAntiScam(message, previousMessage);
     }
   },
 };

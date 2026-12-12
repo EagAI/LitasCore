@@ -1,4 +1,18 @@
-const { EmbedBuilder, AttachmentBuilder } = require('discord.js');
+const {
+  AttachmentBuilder,
+  ContainerBuilder,
+  SectionBuilder,
+  TextDisplayBuilder,
+  ThumbnailBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
+  SeparatorBuilder,
+  MessageFlags,
+} = require('discord.js');
+const db = require('../db');
+const { fetchEvents, analyzeSessions, fmtDurMs } = require('./userStats');
+const { getInviteStats } = require('./inviteTracking');
+const { countTimeouts } = require('./timeoutHistory');
 const { ocrImage } = require('../antiscam/ocrImage');
 const { scoreText } = require('../antiscam/scoreText');
 const config = require('../config');
@@ -13,6 +27,9 @@ const ALERT_COOLDOWN_MS = parseInt(
   10
 );
 const MAX_LOG_FILES = 10;
+/** Naujas narys (auto ban vietoj timeout): serveryje mažiau nei N dienų ARBA mažiau nei M žinučių. */
+const AUTOBAN_MAX_DAYS = parseInt(process.env.SCAM_AUTOBAN_MAX_DAYS || '7', 10);
+const AUTOBAN_MAX_MESSAGES = parseInt(process.env.SCAM_AUTOBAN_MAX_MESSAGES || '20', 10);
 
 /** @type {Map<string, number>} guildId:userId -> paskutinio admin alert laikas */
 const recentScamAlerts = new Map();
@@ -52,6 +69,29 @@ async function applyScamTimeout(member) {
   }
 }
 
+function isNewMember(member) {
+  const days = member.joinedTimestamp ? (Date.now() - member.joinedTimestamp) / 864e5 : 0;
+  const msgs =
+    db
+      .prepare('SELECT total_messages FROM levels WHERE user_id = ? AND guild_id = ?')
+      .get(member.id, member.guild.id)?.total_messages ?? 0;
+  return days < AUTOBAN_MAX_DAYS || msgs < AUTOBAN_MAX_MESSAGES;
+}
+
+/** @returns {Promise<boolean>} ar pavyko užbaninti */
+async function applyScamBan(member) {
+  try {
+    await member.ban({
+      reason: 'Automatinis antiscam (OCR) — naujas narys, įtartinas paveikslas',
+      deleteMessageSeconds: 3600, // išvalo ir kitas paskutinės valandos jo žinutes
+    });
+    return true;
+  } catch (e) {
+    console.warn('[antiscam] Auto ban nepavyko, dedamas timeout:', e?.message || e);
+    return false;
+  }
+}
+
 async function deleteScamMessage(message) {
   try {
     await message.delete();
@@ -60,7 +100,8 @@ async function deleteScamMessage(message) {
       console.warn(
         '[antiscam] Nepavyko ištrinti originalios žinutės — reikia „Manage Messages“ kanale, kur buvo postas.'
       );
-    } else {
+    } else if (e?.code !== 10008) {
+      // 10008 = žinutė jau ištrinta (pvz. ban'as išvalė)
       console.error('[antiscam] Nepavyko ištrinti žinutės:', e?.message || e);
     }
   }
@@ -75,7 +116,7 @@ const ALLOWED_CHANNELS = process.env.SCAM_SCAN_CHANNEL_IDS
  * pranešimas į admin/mod kanalą (adminActionsChannelId) su priedais ir mygtukais.
  * @param {import('discord.js').Message} message
  */
-async function handleAntiScam(message) {
+async function handleAntiScam(message, previousMessage = null) {
   if (!ENABLED) return;
   if (message.webhookId) return;
   if (ALLOWED_CHANNELS && !ALLOWED_CHANNELS.has(message.channelId)) return;
@@ -112,15 +153,13 @@ async function handleAntiScam(message) {
 
   const postAlert = claimScamAlert(message.guildId, message.author.id);
 
-  await applyScamTimeout(member);
+  // Nauji nariai (greičiausiai scam botai) — auto ban; aktyvūs (greičiausiai nulaužti) — timeout.
+  const banned = isNewMember(member) && (await applyScamBan(member));
+  if (!banned) await applyScamTimeout(member);
   if (!postAlert) {
     await deleteScamMessage(message);
     return;
   }
-
-  const reasonList = allReasons.size
-    ? [...allReasons].map(r => `• ${r}`).join('\n')
-    : '• Įtartina';
 
   const targetChannelId = config.adminActionsChannelId || config.logChannelId;
   if (!config.adminActionsChannelId) {
@@ -158,49 +197,19 @@ async function handleAntiScam(message) {
     // still noted in embed
   }
 
-  const jump =
-    message.url ||
-    `https://discord.com/channels/${message.guildId}/${message.channelId}/${message.id}`;
-
-  const embed = new EmbedBuilder()
-    .setColor(0xff6600)
-    .setTitle('Sukčiavimo įtartino paveikslo nuskaitymas')
-    .setDescription(
-      'Narys gavo **24 val. timeout** (galima koreguoti / nuimti žemiau). ' +
-        'Nuotraukos žemiau = nukopijuoti priedai; **kanalo žinutė ištrinta**.'
-    )
-    .addFields(
-      { name: 'Narys', value: `${message.author} (\`${message.author.id}\`)`, inline: true },
-      { name: 'Kanalas', value: `${message.channel}`, inline: true },
-      {
-        name: 'Originali žinutė',
-        value:
-          `ID: \`${message.id}\`\n[Prieš trinant](${jump}) — dabar nebegalioja, nes ištrinta.`,
-        inline: false,
-      },
-      { name: 'Signalai', value: reasonList.slice(0, 1024) || '—', inline: false },
-      {
-        name: 'Balas',
-        value: `**${bestScore}** / slenkstis **${THRESHOLD}**`,
-        inline: true,
-      }
-    )
-    .setFooter({ text: 'Automatinis skenavimas — gali klysti. Naudokite mygtukus atsargiai.' })
-    .setTimestamp();
-
-  if (imageAttachments.size > MAX_LOG_FILES) {
-    embed.addFields({
-      name: 'Pastaba',
-      value: `Rodyta tik pirmi ${MAX_LOG_FILES} priedai iš ${imageAttachments.size}.`,
-      inline: false,
-    });
-  }
-
-  const row = buildScamLogRow(message.guildId, message.author.id);
+  const payload = buildScamAlertPayload({
+    message,
+    member,
+    files,
+    previousMessage,
+    bestScore,
+    skippedFiles: Math.max(0, imageAttachments.size - MAX_LOG_FILES),
+    banned,
+  });
 
   if (logCh?.isTextBased()) {
     try {
-      await logCh.send({ embeds: [embed], files, components: [row] });
+      await logCh.send(payload);
     } catch (e) {
       if (e?.code === 50013) {
         console.warn('[antiscam] Log kanale nėra teisių: Send Messages, Attach Files, Embed.');
@@ -213,4 +222,99 @@ async function handleAntiScam(message) {
   await deleteScamMessage(message);
 }
 
-module.exports = { handleAntiScam };
+function memberSummary(member) {
+  const guildId = member.guild.id;
+  const userId = member.id;
+  const now = Date.now();
+  const lv = db
+    .prepare('SELECT xp, level, total_messages FROM levels WHERE user_id = ? AND guild_id = ?')
+    .get(userId, guildId);
+
+  const { completed, openJoin } = analyzeSessions(fetchEvents(guildId, userId));
+  let inServerMs = completed.reduce((sum, x) => sum + (x.leave - x.join), 0);
+  if (openJoin !== null) inServerMs += now - openJoin;
+  if (inServerMs <= 0 && member.joinedTimestamp) inServerMs = now - member.joinedTimestamp;
+
+  const ago = ms => (ms > 0 ? `prieš ${fmtDurMs(ms)}` : '—');
+  return [
+    `Paskyra sukurta   ${ago(now - member.user.createdTimestamp)}`,
+    `Serveryje nuo     ${member.joinedTimestamp ? ago(now - member.joinedTimestamp) : '—'}`,
+    `Lygis / XP        ${lv?.level ?? 0} / ${Number(lv?.xp ?? 0).toLocaleString('lt-LT')}`,
+    `Žinučių           ${(lv?.total_messages ?? 0).toLocaleString('lt-LT')}`,
+    `Laikas serveryje  ${fmtDurMs(inServerMs)}`,
+    `Pakvietimai       ${getInviteStats(userId, guildId).validCount}`,
+    `Timeout istorija  ${countTimeouts(guildId, userId)}`,
+  ].join('\n');
+}
+
+function previousMessageText(prev) {
+  if (!prev) return '**Paskutinė žinutė prieš tai**\n_Ankstesnių žinučių nėra — tai pirma jo žinutė, kurią matė botas._';
+  const ts = Math.floor(prev.at_ms / 1000);
+  const head = `**Paskutinė žinutė prieš tai** · <#${prev.channel_id}> · <t:${ts}:R>`;
+  const text = (prev.content || '').trim();
+  const body = text
+    ? text.split('\n').slice(0, 6).map(l => `> ${l}`).join('\n')
+    : `> _[tik priedai: ${prev.attachments}]_`;
+  return `${head}\n${body}`;
+}
+
+/** Components V2 admin pranešimas (variantas „A — nario kortelė“). */
+function buildScamAlertPayload({ message, member, files, previousMessage, bestScore, skippedFiles, banned = false }) {
+  const hours = Math.round(TIMEOUT_MS / 3600000);
+  const roles = member.roles.cache
+    .filter(r => r.id !== member.guild.id)
+    .sort((x, y) => y.position - x.position)
+    .map(r => r.toString())
+    .join(', ');
+
+  const container = new ContainerBuilder().addSectionComponents(
+    new SectionBuilder()
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `### 🚨 Įtartinas scam paveikslas\n${message.author} · \`${message.author.id}\`\n` +
+            (banned
+              ? `**Automatiškai užbanintas** (naujas narys) · žinutė ištrinta · ${message.channel}`
+              : `Gavo **${hours} val. timeout** · žinutė ištrinta · ${message.channel}`)
+        )
+      )
+      .setThumbnailAccessory(
+        new ThumbnailBuilder().setURL(message.author.displayAvatarURL({ size: 128 }))
+      )
+  );
+
+  if (files.length) {
+    container.addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(
+        files.map(file => new MediaGalleryItemBuilder().setURL(`attachment://${file.name}`))
+      )
+    );
+  }
+
+  container
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `**Apie narį**\n\`\`\`\n${memberSummary(member)}\n\`\`\`\n**Rolės:** ${(roles || '_tik @everyone_').slice(0, 900)}`
+      )
+    )
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(previousMessageText(previousMessage)))
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addActionRowComponents(buildScamLogRow(message.guildId, message.author.id, { banned }))
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `-# Balas ${bestScore} / slenkstis ${THRESHOLD} · Automatinis skenavimas — gali klysti` +
+          (skippedFiles ? ` · rodyti tik pirmi ${MAX_LOG_FILES} priedai` : '')
+      )
+    );
+
+  return {
+    components: [container],
+    files,
+    flags: MessageFlags.IsComponentsV2,
+    // Paminėjimai V2 tekste pinguotų (rolės, narys, citata) — admin kanale niekam nepinguojam.
+    allowedMentions: { parse: [] },
+  };
+}
+
+module.exports = { handleAntiScam, buildScamAlertPayload };

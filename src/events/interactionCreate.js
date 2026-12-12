@@ -50,7 +50,7 @@ module.exports = {
         return handleUserstatsPageButton(interaction);
       }
 
-      if (id.startsWith('scam:ban:') || id.startsWith('scam:untimeout:')) {
+      if (id.startsWith('scam:ban:') || id.startsWith('scam:untimeout:') || id.startsWith('scam:unban:')) {
         const { handleScamLogButton } = require('../services/scamLogButtons');
         return handleScamLogButton(interaction);
       }
