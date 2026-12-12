@@ -1,7 +1,7 @@
 const { ActivityType } = require('discord.js');
 const { startLiveStreamPoller } = require('../services/liveStreams');
 const { restoreGiveawayTimers } = require('../services/giveaway');
-const { ensureVoiceHub } = require('../services/voiceHub');
+const { ensureVoiceHub, cleanupEmptyVoiceChannels } = require('../services/voiceHub');
 const { seedInviteCache } = require('../services/inviteTracking');
 const { startDailyRolesScheduler } = require('../services/dailyRoles');
 const { restoreHitcarJobs } = require('../services/hitcar');
@@ -37,6 +37,7 @@ module.exports = {
       );
     }
     await ensureVoiceHub(client);
+    await cleanupEmptyVoiceChannels(client).catch(e => console.error('[voice] cleanup:', e?.message || e));
     for (const guild of client.guilds.cache.values()) {
       await seedInviteCache(guild);
     }

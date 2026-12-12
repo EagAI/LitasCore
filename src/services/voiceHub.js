@@ -46,4 +46,21 @@ function getHubChannelId(guildId) {
   return getStoredHubId(guildId);
 }
 
-module.exports = { ensureVoiceHub, getHubChannelId };
+/** Paleidimo metu: ištrina tuščius laikinus voice kanalus (paskutinis išėjo, kol botas buvo išjungtas). */
+async function cleanupEmptyVoiceChannels(client) {
+  const rows = db.prepare('SELECT channel_id, guild_id FROM voice_channels').all();
+  for (const row of rows) {
+    const guild = client.guilds.cache.get(row.guild_id);
+    if (!guild) continue;
+    const ch = await guild.channels.fetch(row.channel_id).catch(err => (err?.code === 10003 ? 'gone' : null));
+    if (ch === null) continue; // tinklo klaida — nieko neliečiam
+    if (ch !== 'gone') {
+      if (ch.members.size > 0) continue;
+      const ok = await ch.delete('Tuščias laikinas voice kanalas').then(() => true, () => false);
+      if (!ok) continue;
+    }
+    db.prepare('DELETE FROM voice_channels WHERE channel_id = ?').run(row.channel_id);
+  }
+}
+
+module.exports = { ensureVoiceHub, getHubChannelId, cleanupEmptyVoiceChannels };

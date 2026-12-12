@@ -62,7 +62,13 @@ module.exports = {
         'INSERT INTO voice_channels (channel_id, guild_id, owner_id) VALUES (?, ?, ?)'
       ).run(channel.id, newState.guild.id, newState.member.id);
 
-      await newState.member.voice.setChannel(channel).catch(() => {});
+      const moved = await newState.member.voice.setChannel(channel).then(() => true, () => false);
+      if (!moved) {
+        // Narys spėjo išeiti iš hub'o — kitaip kanalas liktų tuščias amžinai.
+        await channel.delete().catch(() => {});
+        db.prepare('DELETE FROM voice_channels WHERE channel_id = ?').run(channel.id);
+        return;
+      }
       await channel.send(buildVoicePanel(false)).catch(() => {});
     }
 
