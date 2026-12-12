@@ -84,7 +84,7 @@ module.exports = {
         }).catch(() => {});
 
         const { buildVoicePanel } = require('../services/voicePanel');
-        await interaction.update(buildVoicePanel(locking));
+        await interaction.update(buildVoicePanel(locking, channel.name));
         return;
       }
     }

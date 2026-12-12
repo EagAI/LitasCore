@@ -69,7 +69,7 @@ module.exports = {
         db.prepare('DELETE FROM voice_channels WHERE channel_id = ?').run(channel.id);
         return;
       }
-      await channel.send(buildVoicePanel(false)).catch(() => {});
+      await channel.send(buildVoicePanel(false, channel.name)).catch(() => {});
     }
 
     if (oldState.channelId && oldState.channelId !== hubChannelId) {
