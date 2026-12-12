@@ -8,6 +8,10 @@ const {
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
+  ContainerBuilder,
+  TextDisplayBuilder,
+  SectionBuilder,
+  MessageFlags,
 } = require('discord.js');
 const db = require('../db');
 const config = require('../config');
@@ -94,31 +98,49 @@ async function handleTicketModal(interaction) {
     'INSERT INTO tickets (guild_id, channel_id, opener_user_id, status, created_at, description) VALUES (?, ?, ?, ?, ?, ?)'
   ).run(interaction.guild.id, channel.id, interaction.user.id, 'open', Date.now(), desc);
 
-  const embed = new EmbedBuilder()
-    .setTitle('🎫 Naujas tiketas')
-    .setDescription(
-      `**Narys:** ${interaction.user}\n\n**Aprašymas:**\n\`\`\`\n${desc}\n\`\`\``
+  const ticketMsg = new ContainerBuilder()
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `## 🎫 Naujas tiketas\n**Narys:** ${interaction.user}\n\n**Aprašymas:**\n\`\`\`\n${desc}\n\`\`\``
+      ),
+      new TextDisplayBuilder().setContent(
+        `-# ${interaction.user.tag} · <t:${Math.floor(Date.now() / 1000)}:f>`
+      )
     )
-    .setColor(0x57f287)
-    .setFooter({ text: interaction.user.tag })
-    .setTimestamp();
+    .addActionRowComponents(
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId('ticket_close')
+          .setLabel('Uždaryti tiketą')
+          .setStyle(ButtonStyle.Danger)
+          .setEmoji('🔒')
+      )
+    );
 
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId('ticket_close')
-      .setLabel('Uždaryti tiketą')
-      .setStyle(ButtonStyle.Danger)
-      .setEmoji('🔒')
+  // V2 žinutė neturi content, todėl ping'ą leidžiame tiesiogiai (withAllowedMentions skaito tik content/embeds).
+  await channel.send({
+    components: [ticketMsg],
+    flags: MessageFlags.IsComponentsV2,
+    allowedMentions: { users: [interaction.user.id] },
+  });
+
+  return interaction.editReply({
+    flags: MessageFlags.IsComponentsV2,
+    components: [buildTicketCreatedReply(channel)],
+  });
+}
+
+function buildTicketCreatedReply(channel) {
+  return new ContainerBuilder().addSectionComponents(
+    new SectionBuilder()
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(`### ✅ Tiketas sukurtas\nTavo kanalas: ${channel}`)
+      )
+      .setButtonAccessory(
+        new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Eiti į tiketą').setURL(channel.url)
+      )
   );
 
-  await channel.send(
-    withAllowedMentions({
-      content: `${interaction.user}`,
-      embeds: [embed],
-      components: [row],
-    })
-  );
-  return interaction.editReply({ content: `Tiketas sukurtas: ${channel}` });
 }
 
 function discordTs(ms) {
