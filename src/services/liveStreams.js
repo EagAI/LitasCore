@@ -3,18 +3,26 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ContainerBuilder,
+  TextDisplayBuilder,
+  SeparatorBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
+  MessageFlags,
+  escapeMarkdown,
 } = require('discord.js');
 const { XMLParser } = require('fast-xml-parser');
 const db = require('../db');
 const config = require('../config');
-const { withAllowedMentions } = require('../utils/allowedMentions');
-const { checkLive, checkVideoKind } = require('./youtubeLive');
+const { checkLive, checkVideoKind, isYoutubeShort, shortThumbnailUrl } = require('./youtubeLive');
 
 const RSS_BASE = 'https://www.youtube.com/feeds/videos.xml?channel_id=';
 const RSS_POLL_MS_DEFAULT = 2 * 60 * 1000;
 
 const announceContent =
   'Opa @everyone, LITAS ką tik naujo kontento įkėlė❗ Pažiūrim😱';
+
+const shortContent = 'Opa @everyone, LITAS ką tik naują short\'ą įkėlė❗ Pažiūrim😱';
 
 const liveContent =
   'Opa @everyone, LITAS ką tik pakūrė tiesioginę transliaciją❗ Pažiūrim😱';
@@ -38,7 +46,7 @@ function lastResortImageUrl(videoId) {
 function buildWatchButtons(videoUrl, { live = false } = {}) {
   const buttons = [
     new ButtonBuilder()
-      .setLabel('Žiūrėti per YouTube')
+      .setLabel(live ? 'YouTube' : 'Žiūrėti per YouTube')
       .setStyle(ButtonStyle.Link)
       .setURL(videoUrl)
       .setEmoji('🔴'),
@@ -47,7 +55,7 @@ function buildWatchButtons(videoUrl, { live = false } = {}) {
   if (live && config.tiktokUrl) {
     buttons.push(
       new ButtonBuilder()
-        .setLabel('Žiūrėti per TikTok')
+        .setLabel('TikTok')
         .setStyle(ButtonStyle.Link)
         .setURL(config.tiktokUrl)
         .setEmoji('⚫')
@@ -57,7 +65,7 @@ function buildWatchButtons(videoUrl, { live = false } = {}) {
   if (live && config.kickUrl) {
     buttons.push(
       new ButtonBuilder()
-        .setLabel('Žiūrėti per KICK')
+        .setLabel('KICK')
         .setStyle(ButtonStyle.Link)
         .setURL(config.kickUrl)
         .setEmoji('🟢')
@@ -67,12 +75,39 @@ function buildWatchButtons(videoUrl, { live = false } = {}) {
   return new ActionRowBuilder().addComponents(...buttons);
 }
 
-function buildYoutubeEmbed(video) {
-  return new EmbedBuilder()
-    .setTitle(video.title)
-    .setURL(video.url)
-    .setColor(0xff0000)
-    .setImage(lastResortImageUrl(video.videoId));
+const KIND_LINE = { video: '🎬 Naujas video · LITASTV', short: '📱 Short · LITASTV', live: '📡 Transliacija prasidėjo' };
+
+/**
+ * Skelbimas kaip Components V2 kortelė. kind: 'video' | 'short' | 'live'.
+ * ping=false — tas pats tekstas, bet @everyone nepingina (admin testas).
+ */
+function buildYoutubePayload(video, { kind = 'video', text, imageUrl, ping = true } = {}) {
+  const title = escapeMarkdown(String(video.title || 'Naujas video').replace(/[[\]]/g, '')).slice(0, 200);
+  const ts = Math.floor((Date.parse(video.published) || Date.now()) / 1000);
+  const when = kind === 'live' ? ` <t:${ts}:R>` : ` · <t:${ts}:R>`;
+
+  const container = new ContainerBuilder();
+  if (kind === 'live') {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent('### 🔴 LITAS DABAR LIVE'));
+  }
+  container
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(text))
+    .addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(
+        new MediaGalleryItemBuilder().setURL(imageUrl || lastResortImageUrl(video.videoId)).setDescription(title.slice(0, 100))
+      )
+    )
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`### [${title}](${video.url})\n-# ${KIND_LINE[kind]}${when}`)
+    )
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addActionRowComponents(buildWatchButtons(video.url, { live: kind === 'live' }));
+
+  return {
+    components: [container],
+    flags: MessageFlags.IsComponentsV2,
+    allowedMentions: { parse: ping ? ['everyone'] : [] },
+  };
 }
 
 function formatYoutubePublishedForLog(published) {
@@ -328,14 +363,14 @@ async function maybeAnnounceYoutubeVideo(client, video, kind = 'video') {
       }
     }
 
-    const live = kind === 'live';
-    await announceChannel.send(
-      withAllowedMentions({
-        content: live ? liveContent : announceContent,
-        embeds: [buildYoutubeEmbed(video)],
-        components: [buildWatchButtons(video.url, { live })],
-      })
-    );
+    let postKind = kind === 'live' ? 'live' : 'video';
+    let imageUrl;
+    if (postKind === 'video' && (await isYoutubeShort(video.videoId))) {
+      postKind = 'short';
+      imageUrl = await shortThumbnailUrl(video.videoId);
+    }
+    const text = { live: liveContent, short: shortContent, video: announceContent }[postKind];
+    await announceChannel.send(buildYoutubePayload(video, { kind: postKind, text, imageUrl }));
 
     await logYoutubeAnnouncementDebug(client, video);
     markYoutubeVideoAnnounced(ytId, video.videoId);
@@ -452,11 +487,7 @@ async function forceTestLiveAnnouncement(client, options = {}) {
     }
 
     await announceChannel.send(
-      withAllowedMentions({
-        content: adminLiveTestContent,
-        embeds: [buildYoutubeEmbed(video)],
-        components: [buildWatchButtons(video.url, { live: true })],
-      })
+      buildYoutubePayload(video, { kind: 'live', text: adminLiveTestContent, ping: false })
     );
 
     return finish({
@@ -602,6 +633,7 @@ function startLiveStreamPoller(client) {
 }
 
 module.exports = {
+  buildYoutubePayload,
   startLiveStreamPoller,
   forceTestLiveAnnouncement,
   adminLiveCheck,

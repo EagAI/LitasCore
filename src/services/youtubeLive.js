@@ -103,4 +103,32 @@ function checkVideoKind(videoId, fetchImpl) {
   return fetchAndClassify(`https://www.youtube.com/watch?v=${videoId}`, fetchImpl);
 }
 
-module.exports = { classifyWatchHtml, checkLive, checkVideoKind };
+/**
+ * Short'ai atsidaro per /shorts/ID (200), paprasti video ten nukreipiami į /watch (3xx).
+ * Niekada nemeta klaidos; neaiškiu atveju — false (skelbiam kaip paprastą video).
+ */
+async function isYoutubeShort(videoId, fetchImpl = fetch) {
+  try {
+    const res = await fetchImpl(`https://www.youtube.com/shorts/${videoId}`, {
+      method: 'HEAD',
+      headers: FETCH_HEADERS,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+    });
+    return res.status === 200;
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Stačias short'o viršelis, jei YouTube jį turi; kitaip — įprastas. */
+async function shortThumbnailUrl(videoId, fetchImpl = fetch) {
+  const tall = `https://i.ytimg.com/vi/${videoId}/oardefault.jpg`;
+  try {
+    const res = await fetchImpl(tall, { method: 'HEAD', signal: AbortSignal.timeout(10000) });
+    if (res.ok) return tall;
+  } catch (_) {}
+  return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+}
+
+module.exports = { classifyWatchHtml, checkLive, checkVideoKind, isYoutubeShort, shortThumbnailUrl };
