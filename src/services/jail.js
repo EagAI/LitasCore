@@ -2,6 +2,13 @@ const {
   ChannelType,
   PermissionFlagsBits,
   EmbedBuilder,
+  ContainerBuilder,
+  SectionBuilder,
+  TextDisplayBuilder,
+  ThumbnailBuilder,
+  SeparatorBuilder,
+  MessageFlags,
+  escapeMarkdown,
 } = require('discord.js');
 const db = require('../db');
 const config = require('../config');
@@ -14,6 +21,7 @@ const SLAP_GIF_URL = 'https://klipy.com/gifs/slap-13622';
 const SLAP_TIMEOUT_MS = 5 * 60 * 1000;
 const SLAP_XP_PENALTY = 1000;
 const AUTO_DELETE_MS = 5000;
+const ANSWER_DELETE_MS = 1500; // atsakymas matosi kortelėje, todėl pačią žinutę triname greitai
 
 function isTagAttempt(message) {
   if (message.mentions.everyone) return true;
@@ -212,20 +220,68 @@ async function restoreGuildChannelsForMember(guild, memberId, hiddenChannelIds) 
   }
 }
 
-function buildJailEmbed(member, questionIndex, questions) {
+/**
+ * Kalinio kortelė (Components V2). Viena žinutė, kuri atsinaujina po kiekvieno atsakymo.
+ * @param {object} p
+ * @param {import('discord.js').GuildMember|import('discord.js').User} p.member
+ * @param {{ created_at:number, jailed_by:string, wrong_count?:number, streak?:number }} p.session
+ */
+function buildJailCard({ member, session, questions, index, lastLine, pingUserId = null }) {
   const total = questions.length;
-  const currentQ = questions[questionIndex];
-  return new EmbedBuilder()
-    .setTitle('🚨 Tu pasodintas į kalėjimą!')
-    .setDescription(
-      `Sveikas atvykęs į kalėjimą, ${member}!\n\n` +
-      `Tau apribota prieiga prie visų serverio kanalų. Norėdamas sugrįžti į serverį, privalai **teisingai atsakyti į visus ${total} klausimus**.\n\n` +
-      `━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-      `**${questionIndex + 1}/${total} Klausimas:**\n` +
-      `👉 **${currentQ.question}**`
+  const q = questions[index];
+  const name = member.displayName || member.globalName || member.username || 'Kalinys';
+  const avatar = member.displayAvatarURL({ size: 128 });
+  const since = Math.floor(Number(session.created_at) / 1000);
+
+  const container = new ContainerBuilder()
+    .addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(
+          new TextDisplayBuilder().setContent(
+            [
+              `### 🚨 Kalinys · ${escapeMarkdown(name)}`,
+              `-# Sėdi nuo <t:${since}:R> · pasodino <@${session.jailed_by}>`,
+              `Klausimas **${index + 1} / ${total}**`,
+              `-# Teisingai ${index} · klaidų ${session.wrong_count || 0} · iš eilės 🔥 ${session.streak || 0}`,
+            ].join('\n')
+          )
+        )
+        .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatar))
     )
-    .setColor(0xed4245)
-    .setTimestamp();
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`### 👉 ${q ? q.question : '—'}`))
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(lastLine));
+
+  return {
+    content: '',
+    embeds: [],
+    components: [container],
+    flags: MessageFlags.IsComponentsV2,
+    allowedMentions: pingUserId ? { users: [pingUserId] } : { parse: [] },
+  };
+}
+
+function quoteAnswer(text) {
+  const clean = escapeMarkdown(String(text || '').replace(/\s+/g, ' ').trim()).slice(0, 80);
+  return clean ? `„${clean}“` : '';
+}
+
+/** Atnaujina kortelę; jei senos žinutės nėra ar jos redaguoti nepavyksta — siunčia naują. */
+async function updateJailCard(channel, session, payload) {
+  let mainMsg = null;
+  if (session.question_message_id) {
+    mainMsg = await channel.messages.fetch(session.question_message_id).catch(() => null);
+  }
+  if (mainMsg) {
+    const ok = await mainMsg.edit(payload).then(() => true, () => false);
+    if (ok) return;
+    await mainMsg.delete().catch(() => {});
+  }
+  const sent = await channel.send(payload).catch(() => null);
+  if (sent) {
+    db.prepare('UPDATE jail_sessions SET question_message_id = ? WHERE id = ?').run(sent.id, session.id);
+  }
 }
 
 async function jailMember(interaction, targetUser, questionCount = 5) {
@@ -282,14 +338,18 @@ async function jailMember(interaction, targetUser, questionCount = 5) {
   );
 
   const pickedQuestions = pickRandomQuestions(questionCount || 5);
-  const introEmbed = buildJailEmbed(targetMember, 0, pickedQuestions);
+  const createdAt = Date.now();
 
   const mainMsg = await jailChannel
     .send(
-      withAllowedMentions(
-        { content: `${targetMember}`, embeds: [introEmbed] },
-        { pingUsers: true }
-      )
+      buildJailCard({
+        member: targetMember,
+        session: { created_at: createdAt, jailed_by: interaction.user.id },
+        questions: pickedQuestions,
+        index: 0,
+        lastLine: `${targetMember}, kiti kanalai tau paslėpti. Kad sugrįžtum, teisingai atsakyk į **visus ${pickedQuestions.length} klausimus** — rašyk atsakymą šiame kanale.`,
+        pingUserId: targetMember.id,
+      })
     )
     .catch(() => null);
 
@@ -305,7 +365,7 @@ async function jailMember(interaction, targetUser, questionCount = 5) {
     JSON.stringify(pickedQuestions),
     JSON.stringify(hiddenChannelIds),
     mainMsg ? mainMsg.id : null,
-    Date.now()
+    createdAt
   );
 
   const logChannel = guild.channels.cache.get(config.logChannelId);
@@ -495,67 +555,49 @@ async function handleJailMessage(message) {
   if (!currentQ) return false;
 
   const correct = isAnswerCorrect(message.content, currentQ.answers);
+  const answer = quoteAnswer(message.content);
+  const cardMember =
+    message.member || (await message.guild.members.fetch(session.user_id).catch(() => null)) || message.author;
 
   if (!correct) {
-    const replyMsg = await message.reply('Bandyk dar kartą.').catch(() => null);
-    setTimeout(() => message.delete().catch(() => {}), AUTO_DELETE_MS);
-    if (replyMsg) {
-      setTimeout(() => replyMsg.delete().catch(() => {}), AUTO_DELETE_MS);
-    }
+    const wrong = (session.wrong_count || 0) + 1;
+    db.prepare('UPDATE jail_sessions SET wrong_count = ?, streak = 0 WHERE id = ?').run(wrong, session.id);
+    await updateJailCard(
+      message.channel,
+      session,
+      buildJailCard({
+        member: cardMember,
+        session: { ...session, wrong_count: wrong, streak: 0 },
+        questions,
+        index: currentIndex,
+        lastLine: `❌ Neteisingai${answer ? ` — ${answer}` : ''}. Bandyk dar kartą.`,
+      })
+    );
+    setTimeout(() => message.delete().catch(() => {}), ANSWER_DELETE_MS);
     return true;
   }
 
   const nextIndex = currentIndex + 1;
+  const streak = (session.streak || 0) + 1;
 
   if (nextIndex < questions.length) {
-    db.prepare('UPDATE jail_sessions SET current_question_index = ? WHERE id = ?').run(
+    db.prepare('UPDATE jail_sessions SET current_question_index = ?, streak = ? WHERE id = ?').run(
       nextIndex,
+      streak,
       session.id
     );
-
-    const targetMember =
-      message.member ||
-      (await message.guild.members.fetch(session.user_id).catch(() => null));
-    const updatedEmbed = buildJailEmbed(
-      targetMember || message.author,
-      nextIndex,
-      questions
+    await updateJailCard(
+      message.channel,
+      session,
+      buildJailCard({
+        member: cardMember,
+        session: { ...session, streak },
+        questions,
+        index: nextIndex,
+        lastLine: `✅ Paskutinis atsakymas **teisingas**${answer ? ` — ${answer}` : ''}`,
+      })
     );
-
-    let mainMsg = null;
-    if (session.question_message_id) {
-      mainMsg = await message.channel.messages
-        .fetch(session.question_message_id)
-        .catch(() => null);
-    }
-
-    if (mainMsg) {
-      await mainMsg.edit({ embeds: [updatedEmbed] }).catch(() => {});
-    } else {
-      const sent = await message.channel
-        .send(
-          withAllowedMentions(
-            { content: `${message.author}`, embeds: [updatedEmbed] },
-            { pingUsers: true }
-          )
-        )
-        .catch(() => null);
-      if (sent) {
-        db.prepare('UPDATE jail_sessions SET question_message_id = ? WHERE id = ?').run(
-          sent.id,
-          session.id
-        );
-      }
-    }
-
-    const confirmMsg = await message
-      .reply('✅ Teisingai! Klausimas atnaujintas viršuje.')
-      .catch(() => null);
-
-    setTimeout(() => message.delete().catch(() => {}), AUTO_DELETE_MS);
-    if (confirmMsg) {
-      setTimeout(() => confirmMsg.delete().catch(() => {}), AUTO_DELETE_MS);
-    }
+    setTimeout(() => message.delete().catch(() => {}), ANSWER_DELETE_MS);
     return true;
   }
 
@@ -619,13 +661,14 @@ async function handleJailMemberRejoin(member) {
     const mainMsg = questions.length
       ? await jailChannel
           .send(
-            withAllowedMentions(
-              {
-                content: `${member} grįžai — tęsi nuo **${index + 1}/${questions.length}** klausimo.`,
-                embeds: [buildJailEmbed(member, index, questions)],
-              },
-              { pingUsers: true }
-            )
+            buildJailCard({
+              member,
+              session: active,
+              questions,
+              index,
+              lastLine: `🔁 ${member}, grįžai — progresas išsaugotas, tęsi nuo **${index + 1} / ${questions.length}** klausimo.`,
+              pingUserId: member.id,
+            })
           )
           .catch(() => null)
       : null;
@@ -648,6 +691,39 @@ async function handleJailMemberRejoin(member) {
     JSON.stringify(hiddenChannelIds),
     active.id
   );
+}
+
+/** Paleidimo metu: perpiešia visų aktyvių kalinių korteles (pvz. senas embed panelės → nauja kortelė). */
+async function refreshJailCards(client) {
+  const rows = db
+    .prepare("SELECT * FROM jail_sessions WHERE status = 'active' AND channel_id != ''")
+    .all();
+  for (const session of rows) {
+    const guild = client.guilds.cache.get(session.guild_id);
+    if (!guild) continue;
+    const channel = await guild.channels.fetch(session.channel_id).catch(() => null);
+    const member = await guild.members.fetch(session.user_id).catch(() => null);
+    if (!channel || !member) continue;
+    let questions = [];
+    try {
+      questions = JSON.parse(session.questions_data);
+    } catch (_) {
+      continue;
+    }
+    if (!questions.length) continue;
+    const index = Math.min(session.current_question_index, questions.length - 1);
+    await updateJailCard(
+      channel,
+      session,
+      buildJailCard({
+        member,
+        session,
+        questions,
+        index,
+        lastLine: `Rašyk atsakymą šiame kanale. Kad sugrįžtum, atsakyk į visus ${questions.length} klausimus.`,
+      })
+    );
+  }
 }
 
 /** Paleidimo metu: ištrina kanalus tų kalinių, kurie išėjo kol botas buvo išjungtas (ar prieš šį pakeitimą). */
@@ -674,6 +750,8 @@ module.exports = {
   handleJailMemberRejoin,
   handleJailMemberLeave,
   cleanupLeftJailChannels,
+  refreshJailCards,
+  buildJailCard,
   getActiveJailSession,
   checkJailSpam,
   isRandomGibberish,

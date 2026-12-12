@@ -5,7 +5,7 @@ const { ensureVoiceHub, cleanupEmptyVoiceChannels } = require('../services/voice
 const { seedInviteCache } = require('../services/inviteTracking');
 const { startDailyRolesScheduler } = require('../services/dailyRoles');
 const { restoreHitcarJobs } = require('../services/hitcar');
-const { cleanupLeftJailChannels } = require('../services/jail');
+const { cleanupLeftJailChannels, refreshJailCards } = require('../services/jail');
 const config = require('../config');
 
 function updateStatus(client) {
@@ -45,7 +45,9 @@ module.exports = {
     startDailyRolesScheduler(client);
     restoreGiveawayTimers(client);
     restoreHitcarJobs(client);
-    cleanupLeftJailChannels(client).catch(e => console.error('[jail] cleanup:', e?.message || e));
+    cleanupLeftJailChannels(client)
+      .then(() => refreshJailCards(client))
+      .catch(e => console.error('[jail] cleanup/refresh:', e?.message || e));
     updateStatus(client);
     setInterval(() => updateStatus(client), 5 * 60 * 1000);
   },
