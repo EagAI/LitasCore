@@ -660,6 +660,7 @@ module.exports = {
         try {
           const result = await adminLiveCheck(interaction.client, {
             requestedBy: `${interaction.user.tag} (\`${interaction.user.id}\`)`,
+            channel: interaction.channel,
           });
           return interaction.editReply({ content: result.message });
         } catch (err) {

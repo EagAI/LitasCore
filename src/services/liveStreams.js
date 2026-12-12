@@ -208,7 +208,7 @@ function buildAdminLiveActionLogEmbed(data) {
   if (typeof announced === 'boolean') {
     const announceText = announced
       ? isTest
-        ? 'Išsiųstas į announce kanalą (be @everyone)'
+        ? 'Išsiųstas (be @everyone)'
         : 'Išsiųstas į announce kanalą (su @everyone)'
       : 'Neišsiųstas';
     embed.addFields({ name: 'Skelbimas', value: announceText, inline: true });
@@ -451,7 +451,8 @@ async function forceTestLiveAnnouncement(client, options = {}) {
       });
     }
 
-    const announceChannelId = config.youtubeAnnounceChannelId;
+    // Testas siunčiamas ten, kur paleista komanda; be jos — į skelbimų kanalą.
+    const announceChannelId = options.channel?.id || config.youtubeAnnounceChannelId;
     if (!announceChannelId) {
       return finish({
         ok: false,
@@ -460,7 +461,7 @@ async function forceTestLiveAnnouncement(client, options = {}) {
       });
     }
 
-    const announceChannel = client.channels.cache.get(announceChannelId);
+    const announceChannel = options.channel || client.channels.cache.get(announceChannelId);
     if (!announceChannel?.send) {
       return finish({
         ok: false,
@@ -495,7 +496,7 @@ async function forceTestLiveAnnouncement(client, options = {}) {
       reason: 'rss',
       video,
       announced: true,
-      message: `Naujausias RSS įrašas — testinis skelbimas išsiųstas (be @everyone): **${video.title}** (\`${video.videoId}\`).`,
+      message: `Naujausias RSS įrašas — testinis skelbimas išsiųstas į ${announceChannel} (be @everyone): **${video.title}** (\`${video.videoId}\`).`,
     });
   } catch (e) {
     const message = formatLiveTestError(e);
