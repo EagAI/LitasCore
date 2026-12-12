@@ -10,12 +10,7 @@ const {
 function buildVoicePanel(locked, channelName = 'Voice kanalas') {
   const section = new SectionBuilder()
     .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(
-        `### ⚙️ ${channelName}\n` +
-          (locked
-            ? '🔒 Kanalas **užrakintas** — nauji nariai negali prisijungti.'
-            : '🔓 Kanalas **atviras** — visi gali prisijungti.')
-      )
+      new TextDisplayBuilder().setContent(`### 🎙️ ${channelName}`)
     )
     .setButtonAccessory(
       new ButtonBuilder()
