@@ -229,7 +229,6 @@ async function restoreGuildChannelsForMember(guild, memberId, hiddenChannelIds) 
 function buildJailCard({ member, session, questions, index, lastLine, pingUserId = null }) {
   const total = questions.length;
   const q = questions[index];
-  const name = member.displayName || member.globalName || member.username || 'Kalinys';
   const avatar = member.displayAvatarURL({ size: 128 });
   const since = Math.floor(Number(session.created_at) / 1000);
 
@@ -239,7 +238,7 @@ function buildJailCard({ member, session, questions, index, lastLine, pingUserId
         .addTextDisplayComponents(
           new TextDisplayBuilder().setContent(
             [
-              `### 🚨 Kalinys · ${escapeMarkdown(name)}`,
+              `### 🚨 Kalinys · <@${member.id}>`,
               `-# Sėdi nuo <t:${since}:R> · pasodino <@${session.jailed_by}>`,
               `Klausimas **${index + 1} / ${total}**`,
               `-# Teisingai ${index} · klaidų ${session.wrong_count || 0} · iš eilės 🔥 ${session.streak || 0}`,
